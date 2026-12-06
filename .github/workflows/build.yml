@@ -21,13 +21,33 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Probe environment
+        run: |
+          set +e
+          {
+            echo "=== ANDROID_HOME: $ANDROID_HOME"
+            echo "=== ANDROID_SDK_ROOT: $ANDROID_SDK_ROOT"
+            echo "=== which sdkmanager:"; which sdkmanager
+            echo "=== cmdline-tools:"; ls -1 "$ANDROID_HOME/cmdline-tools" 2>&1
+            echo "=== platforms:"; ls -1 "$ANDROID_HOME/platforms" 2>&1
+            echo "=== build-tools:"; ls -1 "$ANDROID_HOME/build-tools" 2>&1
+            echo "=== java:"; java -version 2>&1
+            echo "=== gradle:"; which gradle; gradle --version 2>&1 | head -8
+            echo "=== convert:"; which convert
+          } > diag.txt 2>&1
+          cat diag.txt
 
       - name: Install SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          set +e
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          {
+            yes | sdkmanager --licenses
+            sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          } >> diag.txt 2>&1
+          echo "sdkmanager exit: $?" >> diag.txt
+          tail -20 diag.txt
+          exit 0
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -36,40 +56,69 @@ jobs:
 
       - name: Generate launcher icons
         run: |
-          command -v convert >/dev/null 2>&1 || sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
-          curl -sL "https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/SajobIeSeo6w0OxrSt8c6v5Snve" -o icon.png
-          file icon.png
-          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-            d="${pair%%:*}"
-            s="${pair##*:}"
-            mkdir -p "app/src/main/res/mipmap-$d"
-            convert icon.png -resize "${s}x${s}" "app/src/main/res/mipmap-$d/ic_launcher.png"
-          done
-          ls -l app/src/main/res/mipmap-xxxhdpi/
+          set +e
+          {
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq imagemagick
+            fi
+            curl -sL "https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/SajobIeSeo6w0OxrSt8c6v5Snve" -o icon.png
+            file icon.png
+            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              d="${pair%%:*}"
+              s="${pair##*:}"
+              mkdir -p "app/src/main/res/mipmap-$d"
+              convert icon.png -resize "${s}x${s}" "app/src/main/res/mipmap-$d/ic_launcher.png"
+            done
+            ls -l app/src/main/res/mipmap-xxxhdpi/
+          } >> diag.txt 2>&1
+          tail -12 diag.txt
+          exit 0
 
       - name: Create signing key
         run: |
+          set +e
           keytool -genkeypair -v -keystore app/release.keystore -alias unistudy \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass unistudy -keypass unistudy \
-            -dname "CN=Uni Study, O=Doubao, C=CN"
+            -dname "CN=Uni Study, O=Doubao, C=CN" >> diag.txt 2>&1
+          echo "keytool exit: $?" >> diag.txt
+          exit 0
 
       - name: Build release APK
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle assembleRelease --no-daemon --stacktrace >> diag.txt 2>&1
+          code=$?
+          echo "gradle exit: $code" >> diag.txt
+          tail -60 diag.txt
+          echo "BUILD_EXIT=$code" >> "$GITHUB_ENV"
+          exit 0
 
       - name: Collect APK
         run: |
+          set +e
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/UniStudy-v1.0.apk
-          ls -lh dist/
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/UniStudy-v1.0.apk
+            echo "APK OK" >> diag.txt
+          else
+            echo "APK MISSING" >> diag.txt
+          fi
+          ls -lh dist/ >> diag.txt 2>&1
+          exit 0
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: UniStudy-apk
-          path: dist/UniStudy-v1.0.apk
+      - name: Push diagnostics back
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f diag.txt
+          git commit -m "chore: build diagnostics [skip ci]" || true
+          git push || true
 
       - name: Publish Release
+        if: env.BUILD_EXIT == '0'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0
