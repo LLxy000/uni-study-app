@@ -1,0 +1,85 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate launcher icons
+        run: |
+          command -v convert >/dev/null 2>&1 || sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          curl -sL "https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/SajobIeSeo6w0OxrSt8c6v5Snve" -o icon.png
+          file icon.png
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d="${pair%%:*}"
+            s="${pair##*:}"
+            mkdir -p "app/src/main/res/mipmap-$d"
+            convert icon.png -resize "${s}x${s}" "app/src/main/res/mipmap-$d/ic_launcher.png"
+          done
+          ls -l app/src/main/res/mipmap-xxxhdpi/
+
+      - name: Create signing key
+        run: |
+          keytool -genkeypair -v -keystore app/release.keystore -alias unistudy \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass unistudy -keypass unistudy \
+            -dname "CN=Uni Study, O=Doubao, C=CN"
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/UniStudy-v1.0.apk
+          ls -lh dist/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniStudy-apk
+          path: dist/UniStudy-v1.0.apk
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          name: 学习备考 v1.0
+          body: |
+            大学知识学习与备考平台 · 安卓安装包
+
+            - 手机浏览器直接下载 `UniStudy-v1.0.apk` 并安装
+            - 最低系统 Android 5.0
+            - 自签名证书，安装时需允许「未知来源」
+            - 需要联网加载内容
+          files: dist/UniStudy-v1.0.apk
+          fail_on_unmatched_files: true
